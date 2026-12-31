@@ -1,24 +1,24 @@
 
-## ---- 00 ���� ----------------------------------------------------------------
-WORK <- "E:/phD/����ģ��/sci4����/���·���/sem"
+## ---- 00 配置 ----------------------------------------------------------------
+WORK <- "E:/phD/分析模块/sci4综述/重新分析/sem"
 setwd(WORK)
 
-MISS_MAX <- 0.55     # �Ա�����ģ��ȱʧ�����ޣ�ʵ�ⳬ����ֵ�ı���������ṹģ�ͣ�
-BR       <- 500      # plspm ���� bootstrap ��������Χ 100-1000
+MISS_MAX <- 0.55     # 显变量入模的缺失率上限（实测超过该值的变量不进入结构模型）
+BR       <- 500      # plspm 内置 bootstrap 次数，范围 100-1000
 SCHEME   <- "centroid"
 
 for (p in c("readxl", "plspm")) {
   if (!requireNamespace(p, quietly = TRUE))
-    stop(sprintf("���Ȱ�װ�����: install.packages('%s')", p))
+    stop(sprintf("安装包: install.packages('%s')", p))
 }
 library(readxl); library(plspm)
 
 METALS <- c("As","Cd","Cr","Cu","Ni","Pb","V","Zn","Co","Hg","Mn","U")
 Y      <- "WAHIS_CBDOE"
 
-## ---- 01 ��ȡ����ϴ����������ͨ����ϴ�Σ�--------------------------------------
+## ---- 01 读取与清洗-------------------------------------
 raw <- as.data.frame(read_excel("data.xlsx", sheet = "Sheet1", col_types = "text"))
-message("ԭʼά��: ", nrow(raw), " x ", ncol(raw))
+message("原始维度: ", nrow(raw), " x ", ncol(raw))
 
 AMBIG <- list()
 record <- function(var, s) {
@@ -27,7 +27,7 @@ record <- function(var, s) {
 
 parse_coord <- function(x, var, limit) {
   s <- trimws(as.character(x)); s[is.na(s)] <- ""
-  m <- strcapture("^\\s*(-?[0-9]+(?:\\.[0-9]+)?)\\s*��?\\s*([NSEWnsew])?\\s*$",
+  m <- strcapture("^\\s*(-?[0-9]+(?:\\.[0-9]+)?)\\s*°?\\s*([NSEWnsew])?\\s*$",
                   s, data.frame(num = character(), dir = character()))
   v <- suppressWarnings(as.numeric(m$num))
   dir <- toupper(m$dir); dir[is.na(dir)] <- ""
@@ -63,46 +63,46 @@ d$Regions          <- raw$Regions
 d$`Regional types` <- raw$`Regional types`
 d$References       <- raw$References
 
-## ---- 02 ��� ----------------------------------------------------------------
+## ---- 02 ----------------------------------------------------------------
 sink("diagnostics.txt")
 vars <- c("Longitude","Latitude", METALS, "TOC","Temperature", Y)
-cat("=== ��ϴ������������� ===\n")
+cat("=== Availability of variables after cleaning ===\n")
 print(data.frame(variable=vars,
                  n_valid=sapply(vars, function(v) sum(!is.na(d[[v]]))),
                  missing_pct=round(100*sapply(vars, function(v) mean(is.na(d[[v]]))),1),
                  mean=round(sapply(vars, function(v) mean(d[[v]],na.rm=TRUE)),3),
                  sd=round(sapply(vars, function(v) sd(d[[v]],na.rm=TRUE)),3)),
       row.names=FALSE)
-cat("\n=== ������������listwise�� ===\n")
-cat("ȫ�� 16 ���� + Y : ",
+cat("\n===（listwise） ===\n")
+cat("All 16 factors + Y : ",
     nrow(na.omit(d[, c("Longitude","Latitude",METALS,"TOC","Temperature",Y)])), "\n", sep="")
-cat("\n=== ������ֲ� ===\n")
+cat("\n=== Dependent variable distribution ===\n")
 yv <- na.omit(d[[Y]])
-cat(sprintf("n=%d, mean=%.3f, var=%.3f, var/mean=%.2f, ��ֵ=%d (%.1f%%), max=%.0f\n",
+cat(sprintf("n=%d, mean=%.3f, var=%.3f, var/mean=%.2f, 零值=%d (%.1f%%), max=%.0f\n",
             length(yv), mean(yv), var(yv), var(yv)/mean(yv), sum(yv==0),
             100*mean(yv==0), max(yv)))
-cat("\n=== ����ṹ ===\n")
-cat("References Ψһֵ:", length(unique(d$References)),
+cat("\n=== Clustering structure ===\n")
+cat("References 唯一值:", length(unique(d$References)),
     "| Regions:", length(unique(d$Regions)),
     "| Regional types:", length(unique(d$`Regional types`)), "\n")
-cat("\n=== �޷����������������Ϊ NA ��ԭʼֵ ===\n")
-for (nm in names(AMBIG)) cat(nm, ":", length(AMBIG[[nm]]), "�� ->",
+cat("\n=== 无法无歧义解析、已置为 NA 的原始值 ===\n")
+for (nm in names(AMBIG)) cat(nm, ":", length(AMBIG[[nm]]), "例 ->",
                              paste(unique(AMBIG[[nm]]), collapse=", "), "\n")
 sink()
-message("�����д�� diagnostics.txt")
+message("诊断已写入 diagnostics.txt")
 
-## ---- 03 �Ա���ɸѡ���任��岹 ----------------------------------------------
-# plspm �� PLS �㷨Ҫ��������ֵ���󣬹�����ʽ����ȱʧ��
-#   1) ��ȱʧ������ɸ����Ϣ�������ָ�ꣻ
-#   2) ʣ��ȱʧ�øñ�������ֵ����λ������ȼ��ڱ�׼������ 0����
-#   3) ����/TOC/Y �� log1p ѹ����ƫ���׼����
-# ÿ��ʵ�ʲ岹����д�� diagnostics ׷���ļ�����������Ӱ�졣
+## ---- 03 显变量筛选、变换与插补 ----------------------------------------------
+# plspm 的 PLS 算法要求完整数值矩阵，故需显式处理缺失：
+#   1) 按缺失率上限筛掉信息量不足的指标；
+#   2) 剩余缺失用该变量可用值的中位数填补（等价于标准化后填 0）；
+#   3) 金属/TOC/Y 经 log1p 压缩右偏后标准化。
+# 每列实际插补比例写入 diagnostics 追加文件，便于评估影响。
 CAND <- c("Longitude","Latitude","TOC","Temperature", METALS, Y)
 miss_rate <- sapply(CAND, function(v) mean(is.na(d[[v]])))
 KEEP <- CAND[miss_rate <= MISS_MAX]
 DROP <- CAND[miss_rate >  MISS_MAX]
-message("��ģָ��: ", paste(KEEP, collapse=", "))
-message("��ȱʧ�� > ", MISS_MAX, " �ų�: ",
+message("入模指标: ", paste(KEEP, collapse=", "))
+message("因缺失率 > ", MISS_MAX, " 排除: ",
         paste(sprintf("%s(%.1f%%)", DROP, 100*miss_rate[DROP]), collapse=", "))
 
 imp <- function(x, log = FALSE) {
@@ -113,15 +113,15 @@ imp <- function(x, log = FALSE) {
 M <- sapply(KEEP, function(v) imp(d[[v]], log = v %in% c(METALS,"TOC",Y)))
 colnames(M) <- KEEP
 M <- as.data.frame(M)
-# plspm ��������λ blocks���������ĳɼ������鶨��һ��
+# plspm 用列名定位 blocks，故列名改成简短且与块定义一致
 names(M) <- sub("Longitude","lon", sub("Latitude","lat",
                                        sub("TOC","toc", sub("Temperature","tmp",
                                                             sub("WAHIS_CBDOE","y", names(M))))))
 write.csv(d,   "clean_data.csv", row.names=FALSE, fileEncoding="UTF-8")
 write.csv(M,   "model_data.csv", row.names=FALSE)
 
-## ---- 04 PLS-PM ģ���趨 -----------------------------------------------------
-# �Ա��� -> Ǳ�����飨�γ��� mode B�����ꡢ���������������γ���ָ�꣩
+## ---- 04 PLS-PM 模型设定 -----------------------------------------------------
+# 显变量 -> 潜变量块（形成性 mode B；坐标、理化、金属都是形成性指标）
 nm  <- names(M)
 b_geo   <- c("lon","lat")[c("lon","lat") %in% nm]
 b_env   <- c("toc","tmp")[c("toc","tmp") %in% nm]
@@ -131,35 +131,35 @@ blocks <- list(GEO=b_geo, ENV=b_env, METAL=b_metal, Y=b_y)
 LV <- names(blocks)
 modes <- c("B","B","B","A")
 
-# �ṹģ�ͣ������Ǿ���path_matrix[i,j]=1 ��ʾ ��j ��Ǳ���� -> ��i ��Ǳ����
-#   GEO, ENV -> METAL -> Y��ͬʱ���� GEO, ENV -> Y ��ֱ��·��
+# 结构模型：下三角矩阵，path_matrix[i,j]=1 表示 列j 的潜变量 -> 行i 的潜变量
+#   GEO, ENV -> METAL -> Y；同时保留 GEO, ENV -> Y 的直接路径
 pm <- matrix(0, nrow=length(LV), ncol=length(LV), dimnames=list(LV,LV))
 pm["METAL","GEO"] <- 1
 pm["METAL","ENV"] <- 1
 pm["Y","GEO"]     <- 1
 pm["Y","ENV"]     <- 1
 pm["Y","METAL"]   <- 1
-message("\n=== �ṹģ�� (�� -> ��) ===")
+message("\n=== 结构模型 (列 -> 行) ===")
 print(pm)
-message("=== ����ָ�� ===")
+message("=== 各块指标 ===")
 print(blocks)
 
 pls <- plspm(Data = M, path_matrix = pm, blocks = blocks, modes = modes,
              scheme = SCHEME, scaled = TRUE, boot.val = TRUE, br = BR)
 
 sink("pls_summary.txt")
-cat("=== plspm ��Ҫ ===\n"); print(pls)
-cat("\n=== �ṹģ�� ===\n"); print(pls$inner_model)
-cat("\n=== ��ģ�� ===\n");   print(pls$outer_model)
-cat("\n=== ЧӦ�ֽ� (plspm ԭ��) ===\n"); print(pls$effects)
-cat("\n=== �ڲ�ģ��ժҪ ===\n"); print(pls$inner_summary)
-cat("\n=== ��ά�Լ��� ===\n"); print(pls$unidim)
+cat("=== plspm 概要 ===\n"); print(pls)
+cat("\n=== 结构模型 ===\n"); print(pls$inner_model)
+cat("\n=== 外模型 ===\n");   print(pls$outer_model)
+cat("\n=== 效应分解 (plspm 原生) ===\n"); print(pls$effects)
+cat("\n=== 内部模型摘要 ===\n"); print(pls$inner_summary)
+cat("\n=== 单维性检验 ===\n"); print(pls$unidim)
 cat("\n=== GoF ===\n"); print(pls$gof)
 sink()
-message("��Ҫ��д�� pls_summary.txt")
+message("概要已写入 pls_summary.txt")
 
-## ---- 05 Ǳ������ЧӦ�ֽ⣨�� bootstrap CI��---------------------------------
-# path_coefs �� path_matrix ͬ�Σ�P[i,j] = j -> i �ı�׼��·��ϵ��
+## ---- 05 潜变量层效应分解（含 bootstrap CI）---------------------------------
+# path_coefs 与 path_matrix 同形：P[i,j] = j -> i 的标准化路径系数
 P <- pls$path_coefs
 dimnames(P) <- list(LV, LV)
 B <- t(P)                                  # B[from, to]
@@ -173,7 +173,7 @@ lat <- data.frame(from = LV,
                   total    = as.numeric(Tmat[, "Y"]))
 lat <- lat[lat$from != "Y", ]
 
-# plspm �Դ� bootstrap����ЧӦ��·��ϵ���� 95% CI
+# plspm 自带 bootstrap：总效应与路径系数的 95% CI
 if (is.list(pls$boot)) {
   bt <- pls$boot$total.efs
   bp <- pls$boot$paths
@@ -184,7 +184,7 @@ if (is.list(pls$boot)) {
   write.csv(ann(bp), "boot_paths.csv", row.names=FALSE)
   lat$total_lo <- NA_real_; lat$total_hi <- NA_real_; lat$total_se <- NA_real_
   for (i in seq_len(nrow(lat))) {
-    # �������� "GEO -> Y"���� grepl ƥ��������յ�
+    # 行名形如 "GEO -> Y"，用 grepl 匹配起点与终点
     hit <- which(grepl(lat$from[i], rownames(bt), fixed=TRUE) &
                    grepl("Y", rownames(bt), fixed=TRUE))
     if (length(hit)) {
@@ -195,12 +195,12 @@ if (is.list(pls$boot)) {
   }
 }
 write.csv(lat, "effects_latent.csv", row.names=FALSE)
-message("\n=== Ǳ������ֱ��/���/��ЧӦ ===")
+message("\n=== 潜变量层直接/间接/总效应 ===")
 print(lat, row.names=FALSE, digits=3)
 
-## ---- 06 ÿ���������ӵ�ЧӦ --------------------------------------------------
-# �γ��Կ� (mode B)��LV �÷� = ��׼��ָ�� %*% ��Ȩ��
-# ��ĳָ��� Y ��ЧӦ = ��ָ����Ȩ�� x ������� Y ��ЧӦ
+## ---- 06 每个环境因子的效应 --------------------------------------------------
+# 形成性块 (mode B)：LV 得分 = 标准化指标 %*% 外权重
+# 故某指标对 Y 的效应 = 该指标外权重 x 所属块对 Y 的效应
 om <- pls$outer_model
 rownames(lat) <- lat$from
 rows <- lapply(seq_len(nrow(om)), function(i) {
@@ -216,11 +216,11 @@ fac <- do.call(rbind, Filter(Negate(is.null), rows))
 fac <- fac[order(-abs(fac$total)), ]
 rownames(fac) <- NULL
 write.csv(fac, "effects_by_factor.csv", row.names=FALSE)
-message("\n=== ÿ���������Ӷ� Y ��ֱ��/���/��ЧӦ���� |��ЧӦ| ����===")
+message("\n=== 每个环境因子对 Y 的直接/间接/总效应（按 |总效应| 排序）===")
 print(fac, row.names=FALSE, digits=3)
 
 write.csv(om, "outer_weights.csv", row.names=FALSE)
-# inner_model �� list��ÿ������ LV һ��ϵ������������ͬ������ƴ�ɳ���
+# inner_model 是 list：每个内生 LV 一个系数矩阵，行数不同，需先拼成长表
 im <- do.call(rbind, lapply(names(pls$inner_model), function(k) {
   x <- pls$inner_model[[k]]
   data.frame(outcome = k, term = rownames(x),
@@ -231,12 +231,12 @@ im <- do.call(rbind, lapply(names(pls$inner_model), function(k) {
 }))
 write.csv(im, "inner_model.csv", row.names=FALSE)
 
-## ---- 08 ÿ���������ӵ������ԣ���Ⱥ bootstrap + ����ê�� -----------------------
-# effects_by_factor.csv ֻ�ǵ���ƣ���Ȩ�� x ��ЧӦ����û�� CI/p ֵ��
-# ���ﰴ References ��Ⱥ�س���������ÿ����ϵ��γ��Կ�÷ַ���ê�����ÿ�
-# ��һ��ָ�꣨���� mode B �ķ��Ų��̶�����ֱ�Ӷ�ÿ�����ӵ�����ЧӦȡ����
+## ---- 08 每个环境因子的显著性：整群 bootstrap + 方向锚定 -----------------------
+# effects_by_factor.csv 只是点估计（外权重 x 块效应），没有 CI/p 值。
+# 这里按 References 整群重抽样，并把每次拟合的形成性块得分方向锚定到该块
+# 第一个指标（消除 mode B 的符号不固定），直接对每个因子的三种效应取样。
 B_FAC <- 500
-SEED_FAC <- 20261218
+SEED_FAC <- 1999
 set.seed(SEED_FAC)
 grp <- split(seq_len(nrow(M)), d$References)
 
@@ -255,7 +255,7 @@ one_draw <- function(idx) {
       if (is.finite(cc) && cc < 0) S[, k] <- -S[, k]
     }
   }
-  # �ṹϵ�� = ����� LV �÷ֵ� OLS �ع飬�� plspm �� get_paths һ��
+  # 结构系数 = 对齐后 LV 得分的 OLS 回归，与 plspm 的 get_paths 一致
   Pb <- matrix(0, length(LV), length(LV), dimnames = list(LV, LV))
   for (i in LV) {
     preds <- LV[pm[i, ] == 1]
@@ -285,10 +285,10 @@ for (bb in seq_len(B_FAC)) {
   pick <- sample(seq_along(grp), length(grp), replace = TRUE)
   idx  <- unlist(grp[pick], use.names = FALSE)
   draws[[bb]] <- one_draw(idx)
-  if (bb %% 100 == 0) message("���������� bootstrap ", bb, "/", B_FAC)
+  if (bb %% 100 == 0) message("因子显著性 bootstrap ", bb, "/", B_FAC)
 }
 ok <- Filter(Negate(is.null), draws)
-message("���������� bootstrap �ɹ� ", length(ok), "/", B_FAC, " ��")
+message("因子显著性 bootstrap 成功 ", length(ok), "/", B_FAC, " 次")
 bd <- do.call(rbind, ok)
 
 EFF3 <- c("direct", "indirect", "total")
@@ -316,13 +316,13 @@ for (i in seq_len(nrow(resf))) {
   }
 }
 write.csv(resf, "effects_by_factor_ci.csv", row.names = FALSE)
-message("\n=== ÿ���������ӵ������ԣ�*_sig = TRUE ��ʾ 95% CI ���� 0��===")
+message("\n=== 每个环境因子的显著性（*_sig = TRUE 表示 95% CI 不含 0）===")
 print(resf[, c("factor", "block", "total", "total_lo", "total_hi",
                "total_p", "total_sig")], row.names = FALSE, digits = 3)
 
-## ---- 07 ��ͼ����ѡ��---------------------------------------------------------
+## ---- 07 作图（可选）---------------------------------------------------------
 try(innerplot(pls, colpos="lightblue", colneg="pink"), silent=TRUE)
 try(outerplot(pls, what="weights"), silent=TRUE)
 
-message("\n��ɡ����Ķ��ļ�ĩβ NOTES �ٽ��ͽ����")
+message("\n完成。请阅读文件末尾 NOTES 再解释结果。")
 
